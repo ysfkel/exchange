@@ -1,7 +1,13 @@
 use super::publisher::OrderPublisher;
-use crate::{network::config::{ACCEPTED_ORDER_CHANNEL, ACCEPTED_ORDER_STREAM_ID, AERON_DIR}, types::OutboundMessageType};
+use crate::{
+    network::config::{ACCEPTED_ORDER_CHANNEL, ACCEPTED_ORDER_STREAM_ID, AERON_DIR},
+    types::OutboundMessageType,
+};
 use common::{
-    queue::{QueueConsumer, QueueRecvError, RingBufferConsumer}, thread_handle::ThreadHandle, traits::ThreadHandler, types::{AcceptedOrder, CreateOrderMessage},
+    queue::{QueueConsumer, QueueRecvError, RingBufferConsumer},
+    thread_handle::ThreadHandle,
+    traits::ThreadHandler,
+    types::{AcceptedOrder, CreateOrderMessage},
 };
 use std::time::Duration;
 use std::{
@@ -95,7 +101,6 @@ impl PublisherService {
         T: Publisher,
         T::Error: Into<PublishError>,
     {
-    
         match publisher.publish(order) {
             Ok(()) => {
                 self.publish_count += 1;

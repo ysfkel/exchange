@@ -122,7 +122,7 @@ impl OrderBook {
             // TODO!! self.send_market_update.
             //
             //
-        }  
+        }
     }
 
     // ------------------------------------------------------------------
@@ -142,6 +142,7 @@ impl OrderBook {
 
         if order_index == POOL_IDX_NULL {
             // TODO!! send_client_response
+            return;
         }
 
         // TODO! send_client_response
@@ -254,7 +255,7 @@ impl OrderBook {
             }
         }
         // Insert new_level before `cur` in the circular list.
-        let prev = self.orders_at_price_pool.get(new_level).prev_order;
+        let prev = self.orders_at_price_pool.get(cur).prev_order;
         {
             let l = self.orders_at_price_pool.get_mut(new_level);
             l.prev_order = prev;
@@ -305,7 +306,6 @@ impl OrderBook {
                     side,
                     price,
                     quantity,
-                    self.best_ask_price_level,
                     new_market_order_id,
                 );
             }
@@ -318,7 +318,6 @@ impl OrderBook {
                     side,
                     price,
                     quantity,
-                    self.best_bid_price_level,
                     new_market_order_id,
                 );
             }
@@ -331,27 +330,47 @@ impl OrderBook {
     #[inline]
     fn match_against_side(
         &mut self,
-
         client_id: ClientId,
         client_order_id: OrderId,
         ticker_id: TickerId,
         side: OrderSide,
         price: Price,
         quantity: Qty,
-        best_price_level_for_side: PoolIdx, // side eg buy / sell
         new_market_order_id: OrderId,
     ) -> Qty {
         let mut leaves_qty = quantity;
-        while leaves_qty > 0 && best_price_level_for_side != POOL_IDX_NULL {
-            let best = best_price_level_for_side;
+
+        loop {
+            // Which side's book we're crossing depends on the aggressor's side:
+            // Buy consumes asks, Sell consumes bids. Read fresh from `self` each
+            // pass, since a fill below can move or clear this level.
+            let best = match side {
+                OrderSide::Buy => self.best_ask_price_level,
+                OrderSide::Sell => self.best_bid_price_level,
+                OrderSide::Unset => POOL_IDX_NULL,
+            };
+
+            // Stop once the aggressor is fully filled, or there's no resting
+            // level left to match against on this side.
+            if leaves_qty == 0 || best == POOL_IDX_NULL {
+                break;
+            }
+
             let (best_price, first) = {
                 let l = self.orders_at_price_pool.get(best);
                 (l.price, l.head_order)
             };
 
+            // The aggressor's limit price no longer crosses the best level —
+            // nothing more to match.
             if price < best_price {
-                break; // no longer crossing
+                break;
             }
+
+            // Match against the head order (`first`) of the FIFO at this price
+            // level. If this fully consumes it, the level itself may be torn
+            // down as a side effect, which is why `best` is re-derived from
+            // `self` at the top of the loop rather than reused.
             leaves_qty = self.match_order(
                 ticker_id,
                 client_id,
@@ -362,6 +381,7 @@ impl OrderBook {
                 leaves_qty,
             );
         }
+
         leaves_qty
     }
 
@@ -385,10 +405,9 @@ impl OrderBook {
         let mut passive_qty = self.order_pool.get(itr).quantity;
         let fill_qty = leaves_qty.min(passive_qty);
         leaves_qty -= fill_qty;
-         
+
         let remaining = passive_qty - fill_qty;
         self.order_pool.get_mut(itr).quantity = remaining;
-
 
         // 1. todo! Send Fill report for the aggressive order - see converted rust code
 
@@ -512,7 +531,6 @@ impl OrderBook {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -520,17 +538,31 @@ mod tests {
     #[test]
     fn resting_sell_fully_filled_by_matching_buy() {
         let mut book = OrderBook::new(0);
-        
+
         // New: prove the reverse index not  populated before matching,
         assert_eq!(book.cid_oid_to_order[1][1], POOL_IDX_NULL);
-        book.add(/* client_id */ 1, /* client_order_id */ 1, 0, OrderSide::Sell, 23600, 100);
+        book.add(
+            /* client_id */ 1,
+            /* client_order_id */ 1,
+            0,
+            OrderSide::Sell,
+            23600,
+            100,
+        );
 
         // New: prove the reverse index was actually populated before matching,
         // not just vacuously NULL from init.
         assert_ne!(book.cid_oid_to_order[1][1], POOL_IDX_NULL);
 
-        book.add(/* client_id */ 2, /* client_order_id */ 2, 0, OrderSide::Buy, 23600, 100);
-         // 1. Both sides of the book are empty — no resting levels left.
+        book.add(
+            /* client_id */ 2,
+            /* client_order_id */ 2,
+            0,
+            OrderSide::Buy,
+            23600,
+            100,
+        );
+        // 1. Both sides of the book are empty — no resting levels left.
         assert_eq!(book.best_bid_price_level, POOL_IDX_NULL);
         assert_eq!(book.best_ask_price_level, POOL_IDX_NULL);
 
@@ -551,5 +583,131 @@ mod tests {
         //    free-list-length accessor — add one if it doesn't.)
         assert_eq!(book.order_pool.pool_usage_count(), 0);
         assert_eq!(book.orders_at_price_pool.pool_usage_count(), 0);
+    }
+
+    #[test]
+    fn fifo_ordering_within_one_price_level() {
+        let mut book = OrderBook::new(0);
+
+        book.add(1, 2, 0, OrderSide::Sell, 100, 50); // A: first in line 
+        book.add(2, 2, 0, OrderSide::Sell, 100, 50); // B: second in line
+
+        // Aggressor only large enough to fully consume A, partially fill B.
+        book.add(3, 3, 0, OrderSide::Buy, 100, 60);
+
+        // Level still exists — B is still resting.
+        let level = book.get_price_level_index(100);
+        assert_ne!(level, POOL_IDX_NULL);
+
+        // Head of the FIFO should now be B, not A — A was removed first.
+        let head = book.orders_at_price_pool.get(level).head_order;
+        let head_order = book.order_pool.get(head);
+        assert_eq!(head_order.client_id, 2);
+        assert_eq!(head_order.quantity, 40); // 50 - 10 consumed
+
+        // A's slots are fully cleaned up.
+        assert_eq!(book.cid_oid_to_order[1][1], POOL_IDX_NULL);
+    }
+
+    /// Sorted multi-level insertion on one side. Exercises insert_price_level's
+    /// walk-and-find-position logic — previously only the "first level on this
+    /// side" early-return path (head == POOL_IDX_NULL) ever ran.
+    #[test]
+    fn multi_level_asks_sorted_ascending() {
+        let mut book = OrderBook::new(0);
+        // Insert out of order: 105, then 100 (should become new best), then 110.
+
+        book.add(1, 1, 0, OrderSide::Sell, 105, 10);
+        book.add(2, 2, 0, OrderSide::Sell, 100, 10);
+        book.add(3, 3, 0, OrderSide::Sell, 110, 10);
+
+        let best = book.best_ask_price_level;
+        assert_eq!(book.orders_at_price_pool.get(best).price, 100);
+
+        let second = book.orders_at_price_pool.get(best).next_order;
+        assert_eq!(book.orders_at_price_pool.get(second).price, 105);
+
+        let third = book.orders_at_price_pool.get(second).next_order;
+        assert_eq!(book.orders_at_price_pool.get(third).price, 110);
+
+        // Circular: third's next wraps back to best.
+        assert_eq!(book.orders_at_price_pool.get(third).next_order, best);
+    }
+
+    /// Aggressor larger than the single resting passive order — the aggressor
+    /// itself should rest with the leftover after consuming the passive fully.
+    /// This is the third fill-quantity case (exact / passive-larger already
+    /// covered; this is aggressor-larger).
+    #[test]
+    fn aggressor_larger_than_passive_rests_remainder() {
+        let mut book = OrderBook::new(0);
+
+        book.add(1, 1, 0, OrderSide::Sell, 100, 40);
+        book.add(2, 2, 0, OrderSide::Buy, 100, 100);
+
+        // Ask side fully consumed and gone.
+        assert_eq!(book.best_ask_price_level, POOL_IDX_NULL);
+
+        // Bid side now holds the aggressor's leftover: 100 - 40 = 60.
+        let bid_level = book.best_bid_price_level;
+        assert_ne!(bid_level, POOL_IDX_NULL);
+        let head = book.orders_at_price_pool.get(bid_level).head_order;
+        assert_eq!(book.order_pool.get(head).quantity,60);
+        assert_eq!(book.order_pool.get(head).client_id,2);
+    }
+
+    /// cancel() end-to-end, now that add_order actually populates
+    /// cid_oid_to_order. Confirms the earlier fix didn't just make the
+    /// assertion in the fill test pass by accident.
+    #[test]
+    fn cancel_removes_resting_order() {
+        let mut book = OrderBook::new(0);
+
+        book.add(1, 1, 0, OrderSide::Sell, 100, 40);
+        assert_ne!(book.cid_oid_to_order[1][1], POOL_IDX_NULL);
+
+        book.cancel(1, 1, 0);
+
+        assert_eq!(book.best_ask_price_level, POOL_IDX_NULL);
+        assert_eq!(book.cid_oid_to_order[1][1], POOL_IDX_NULL);
+        assert_eq!(book.order_pool.pool_usage_count(), 0);
+        assert_eq!(book.orders_at_price_pool.pool_usage_count(), 0);
+    }
+
+    // ── These currently expose live, unfixed bugs — expect them to fail ──
+
+
+/// Regression test for the stale-PoolIdx bug in match_against_side: the
+    /// aggressor crosses two price levels (100, then 101), fully draining
+    /// and deallocating the first before continuing into the second. Before
+    /// the fix, `best_price_level_for_side` was a loop parameter that never
+    /// got re-read from `self` after a level was deallocated mid-loop, so
+    /// the second iteration re-used a stale PoolIdx into an already-freed
+    /// slot instead of advancing to the next level. Now fixed by re-reading
+    /// self.best_bid/ask_price_level at the top of each iteration.
+    #[test]
+    fn multi_level_partial_fill_crosses_price_levels() {
+        let mut book = OrderBook::new(0);
+
+        book.add(1, 1, 0, OrderSide::Sell, 100, 40);
+        book.add(2, 2, 0, OrderSide::Sell, 101, 60);
+
+        book.add(3, 3, 0, OrderSide::Buy, 101, 100);
+
+        assert_eq!(book.best_ask_price_level, POOL_IDX_NULL);
+        assert_eq!(book.best_bid_price_level, POOL_IDX_NULL);
+    }
+
+    /// Regression test for cancel() falling through on an unknown order.
+    /// Previously, when (client_id, order_id) had no entry in
+    /// cid_oid_to_order, order_index resolved to POOL_IDX_NULL, the code
+    /// logged a todo! but never returned early, and execution fell through
+    /// to remove_order(POOL_IDX_NULL) — indexing order_pool at usize::MAX
+    /// and panicking. Now fixed with an early return when order_index is
+    /// POOL_IDX_NULL. This test just needs to not panic to pass.
+    #[test]
+    fn cancel_unknown_order_should_not_panic() {
+        let mut book = OrderBook::new(0);
+        book.cancel(1, 1, 0); // nothing was ever added — order_index is NULL
     }
 }

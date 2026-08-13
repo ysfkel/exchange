@@ -1,7 +1,13 @@
 use super::publisher::OrderPublisher;
-use crate::{network::config::{NEW_ORDER_CHANNEL, NEW_ORDER_STREAM_ID, AERON_DIR}, types::OutboundMessageType};
+use crate::{
+    network::config::{AERON_DIR, NEW_ORDER_CHANNEL, NEW_ORDER_STREAM_ID},
+    types::OutboundMessageType,
+};
 use common::{
-    queue::{QueueConsumer, QueueRecvError, RingBufferConsumer}, thread_handle::ThreadHandle, traits::ThreadHandler, types::{AcceptedOrder, CreateOrderMessage},
+    queue::{QueueConsumer, QueueRecvError, RingBufferConsumer},
+    thread_handle::ThreadHandle,
+    traits::ThreadHandler,
+    types::{AcceptedOrder, CreateOrderMessage},
 };
 use std::time::Duration;
 use std::{
@@ -21,7 +27,6 @@ pub struct PublisherService {
     pub publish_count: u64,
     pub dropped_count: u64,
 }
-
 
 impl PublisherService {
     pub fn new(consumer: RingBufferConsumer<OutboundMessageType>) -> Self {
@@ -97,7 +102,6 @@ impl PublisherService {
         T: Publisher,
         T::Error: Into<PublishError>,
     {
-    
         match publisher.publish(msg) {
             Ok(()) => {
                 self.publish_count += 1;
@@ -115,7 +119,6 @@ impl PublisherService {
 }
 
 impl ThreadHandler for PublisherService {
-
     fn start(self) -> ThreadHandle {
         self.run.store(true, Ordering::Release);
         let run = self.run.clone();

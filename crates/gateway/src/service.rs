@@ -1,8 +1,32 @@
-
-use crate::{error::ProgramError, network::{config::{AERON_DIR, NEW_ORDER_CHANNEL, NEW_ORDER_STREAM_ID}, new_order::OrderPublisher}, types::{OrderRequest, OutboundMessageType}};
-use common::{queue::{QueueConsumer, QueueProducer, QueueRecvError, QueueSendError, RingBufferConsumer, RingBufferProducer}, thread_handle::ThreadHandle, traits::ThreadHandler, types::{NewOrder, NewOrderMessage, OrderSide, OrderType, create_order, error::{Disposition, RejectReason}}};
+use crate::{
+    error::ProgramError,
+    network::{
+        config::{AERON_DIR, NEW_ORDER_CHANNEL, NEW_ORDER_STREAM_ID},
+        new_order::OrderPublisher,
+    },
+    types::{OrderRequest, OutboundMessageType},
+};
+use common::{
+    queue::{
+        QueueConsumer, QueueProducer, QueueRecvError, QueueSendError, RingBufferConsumer,
+        RingBufferProducer,
+    },
+    thread_handle::ThreadHandle,
+    traits::ThreadHandler,
+    types::{
+        NewOrder, NewOrderMessage, OrderSide, OrderType, create_order,
+        error::{Disposition, RejectReason},
+    },
+};
 use crossbeam::queue::ArrayQueue;
-use std::{hint::spin_loop, sync::{Arc, atomic::{AtomicBool, Ordering}}, thread};
+use std::{
+    hint::spin_loop,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+};
 use tracing::{error, info, warn};
 use transport::AeronTransport;
 //
@@ -12,23 +36,24 @@ use zerocopy::IntoBytes;
 const OUTBOUND_PUSH_RETRIES: u32 = 1024;
 
 pub struct OrderService {
-  order_consumer: Arc<ArrayQueue<OrderRequest>>,//RingBufferConsumer<OrderRequest>,
-  outbound_producer: RingBufferProducer<OutboundMessageType>,
-  run: Arc<AtomicBool>,
-  forwarded: u64,
-  rejected: u64,
+    order_consumer: Arc<ArrayQueue<OrderRequest>>, //RingBufferConsumer<OrderRequest>,
+    outbound_producer: RingBufferProducer<OutboundMessageType>,
+    run: Arc<AtomicBool>,
+    forwarded: u64,
+    rejected: u64,
 }
 
-impl OrderService{
-
-    pub fn new(  order_consumer: Arc<ArrayQueue<OrderRequest>>,
-  outbound_producer: RingBufferProducer<OutboundMessageType>) -> Self {
+impl OrderService {
+    pub fn new(
+        order_consumer: Arc<ArrayQueue<OrderRequest>>,
+        outbound_producer: RingBufferProducer<OutboundMessageType>,
+    ) -> Self {
         Self {
             order_consumer,
             outbound_producer,
             run: Arc::new(AtomicBool::new(false)),
-            forwarded:0,
-            rejected:0
+            forwarded: 0,
+            rejected: 0,
         }
     }
 
@@ -37,11 +62,11 @@ impl OrderService{
         while run.load(std::sync::atomic::Ordering::Acquire) {
             match self.order_consumer.pop() {
                 Some(order) => {
-                   if !self.handle(&order) {
-                       return;
-                   }
+                    if !self.handle(&order) {
+                        return;
+                    }
                 }
-                None => spin_loop(), 
+                None => spin_loop(),
             }
         }
 
@@ -63,7 +88,6 @@ impl OrderService{
             Ok(Disposition::Rejected(reason)) => {
                 self.rejected += 1;
 
-    
                 true
             }
             Err(e) => {
@@ -80,8 +104,10 @@ impl OrderService{
     /// Per-order processing — risk checks, then publish. Left as a stub per
     /// your original signature; note it'll likely need `&mut self` and an
     /// order argument once it actually does something with `self.consumer`.
-    pub fn process_new_order(&mut self, order_request: &OrderRequest) -> Result<Disposition, ProgramError> {
-
+    pub fn process_new_order(
+        &mut self,
+        order_request: &OrderRequest,
+    ) -> Result<Disposition, ProgramError> {
         let msg = match order_request {
             OrderRequest::NewOrder(order) => {
                 let order_message = NewOrderMessage::new(*order);
@@ -89,10 +115,9 @@ impl OrderService{
                 msg
             }
         };
-     
+
         self.forward(msg)
     }
-
 
     fn forward(&mut self, order_msg: OutboundMessageType) -> Result<Disposition, ProgramError> {
         let mut order = order_msg;
@@ -115,7 +140,6 @@ impl OrderService{
         }
         Ok(Disposition::Rejected(RejectReason::SystemBusy))
     }
-
 }
 
 impl ThreadHandler for OrderService {
@@ -123,13 +147,13 @@ impl ThreadHandler for OrderService {
         self.run.store(true, Ordering::Release);
         let run = self.run.clone();
         let thread = std::thread::Builder::new()
-        .name("gateway-order-service".into())
-        .spawn(move || self.run_loop())
-        .expect("failed to spawn gateway-order-service");
-       ThreadHandle {
-        run, 
-        thread: Some(thread),
-       }
+            .name("gateway-order-service".into())
+            .spawn(move || self.run_loop())
+            .expect("failed to spawn gateway-order-service");
+        ThreadHandle {
+            run,
+            thread: Some(thread),
+        }
     }
 }
 
@@ -151,7 +175,6 @@ impl ThreadHandler for OrderService {
 //             OrderType::MARKET,
 //         );
 //     loop {
- 
 
 //         let order_message = NewOrderMessage::new(new_order);
 
@@ -206,7 +229,6 @@ impl ThreadHandler for OrderService {
 //         OrderType::LIMIT,
 //     ),
 
-
 //     // Sell 50 @ 23600
 //     NewOrder::new(
 //         23600,
@@ -230,7 +252,6 @@ impl ThreadHandler for OrderService {
 //         OrderSide::Buy,
 //         OrderType::LIMIT,
 //     ),
-
 
 //     // =========================
 //     // Ticker ID 1
@@ -259,7 +280,6 @@ impl ThreadHandler for OrderService {
 //         OrderSide::Buy,
 //         OrderType::LIMIT,
 //     ),
-
 
 //     // Sell 300 @ 50000
 //     NewOrder::new(

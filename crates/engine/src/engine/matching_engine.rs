@@ -44,11 +44,12 @@ impl MatchingEngine {
                 order_type: _,
                 ..
             }) => {
-
-
-                info!("process_order ticker_id {} client_id {} market_order_id {}", ticker_id, client_id,market_order_id );
-                 let book = &mut self.ticker_order_book[ticker_id as usize];
-                 book.add(client_id, client_order_id, ticker_id, side, price, quantity);
+                info!(
+                    "process_order ticker_id {} client_id {} market_order_id {}",
+                    ticker_id, client_id, market_order_id
+                );
+                let book = &mut self.ticker_order_book[ticker_id as usize];
+                book.add(client_id, client_order_id, ticker_id, side, price, quantity);
             }
         }
     }

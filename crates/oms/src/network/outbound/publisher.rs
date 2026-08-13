@@ -22,7 +22,7 @@ where
             OutboundMessageType::New(msg) => msg.as_bytes(),
             // OrderEvent::Cancel(msg) => msg.as_bytes(),
             // OrderEvent::Amend(msg) => msg.as_bytes(),
-         };
+        };
         for attempt in 0..MAX_OFFER_RETRIES {
             match self.publisher.publish(bytes).map_err(Into::into) {
                 Ok(_) => return Ok(()),
@@ -39,5 +39,4 @@ where
 
         Ok(())
     }
- 
 }

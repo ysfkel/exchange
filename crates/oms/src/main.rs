@@ -97,7 +97,7 @@ async fn get_instruments() -> Result<(), Box<dyn std::error::Error>> {
     let markets = client.get_instruments().await?;
 
     for market in markets {
-        println!("MARKET={:?}", market);
+        //  println!("MARKET={:?}", market);
     }
 
     Ok(())

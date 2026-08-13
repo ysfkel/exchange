@@ -1,4 +1,3 @@
-
 /// Why an order was not forwarded. Sent back to the client as a reject
 /// execution report; every variant is a normal business outcome, not a fault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

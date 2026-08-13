@@ -1,7 +1,7 @@
+use crate::types::OutboundMessageType;
 use common::types::MAX_OFFER_RETRIES;
 use transport::{PublishError, Publisher};
 use zerocopy::IntoBytes;
-use crate::types::OutboundMessageType;
 
 pub struct OrderPublisher<T: Publisher> {
     publisher: T,
@@ -19,7 +19,7 @@ where
         let bytes: &[u8] = match &msg {
             OutboundMessageType::New(msg) => msg.as_bytes(),
             // ..other messages
-         };
+        };
         for attempt in 0..MAX_OFFER_RETRIES {
             match self.publisher.publish(bytes).map_err(Into::into) {
                 Ok(_) => return Ok(()),
@@ -36,5 +36,4 @@ where
 
         Ok(())
     }
- 
 }

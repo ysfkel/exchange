@@ -2,7 +2,13 @@ use common::{
     queue::{
         QueueConsumer, QueueProducer, QueueRecvError, QueueSendError, RingBufferConsumer,
         RingBufferProducer,
-    }, thread_handle::ThreadHandle, traits::ThreadHandler, types::{AcceptedOrder, CreateOrderMessage, NewOrder, OrderId, error::{Disposition, RejectReason}},
+    },
+    thread_handle::ThreadHandle,
+    traits::ThreadHandler,
+    types::{
+        AcceptedOrder, CreateOrderMessage, NewOrder, OrderId,
+        error::{Disposition, RejectReason},
+    },
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, atomic::AtomicU64};
@@ -14,7 +20,6 @@ use crate::{error::ProgramError, types::OutboundMessageType};
 /// outbound ring before rejecting the order. Bounded so a stalled publisher
 /// degrades into visible rejects instead of an invisible livelock.
 const OUTBOUND_PUSH_RETRIES: u32 = 1024;
-
 
 /// Owns the consumer side of the inbound new-order ring buffer.
 ///
@@ -133,8 +138,8 @@ impl NewOrderService {
             order.timestamp,
             order.client_order_id,
             market_order_id,
-            ticker_id,
             order.client_id,
+             order.ticker_id,
             order.side,
             order.order_type,
         );

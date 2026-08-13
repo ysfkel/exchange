@@ -1,12 +1,15 @@
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use crossbeam::queue::ArrayQueue;
+use crate::types::OrderRequest;
 use common::{
     thread_handle::ThreadHandle,
     traits::ThreadHandler,
     types::{NewOrder, OrderSide, OrderType},
 };
-use crate::types::OrderRequest;
+use crossbeam::queue::ArrayQueue;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Stands in for REST ingress during local testing — pushes a fixed batch
 /// of sample orders onto the inbound queue, then exits. Runs on its own
@@ -62,14 +65,86 @@ impl ThreadHandler for MockOrderFeed {
 
 fn sample_orders() -> Vec<NewOrder> {
     vec![
-        NewOrder::new(23600, 100, nano_now(), 1, 0, 0, OrderSide::Sell, OrderType::LIMIT),
-        NewOrder::new(23600, 100, nano_now(), 2, 0, 0, OrderSide::Buy, OrderType::LIMIT),
-        NewOrder::new(23600, 50, nano_now(), 3, 0, 0, OrderSide::Sell, OrderType::LIMIT),
-        NewOrder::new(23600, 100, nano_now(), 4, 0, 0, OrderSide::Buy, OrderType::LIMIT),
-        NewOrder::new(50000, 200, nano_now(), 5, 1, 0, OrderSide::Sell, OrderType::LIMIT),
-        NewOrder::new(50100, 200, nano_now(), 6, 1, 0, OrderSide::Buy, OrderType::LIMIT),
-        NewOrder::new(50000, 300, nano_now(), 7, 1, 0, OrderSide::Sell, OrderType::LIMIT),
-        NewOrder::new(50000, 100, nano_now(), 8, 1, 0, OrderSide::Buy, OrderType::LIMIT),
+        NewOrder::new(
+            23600,
+            100,
+            nano_now(),
+            1,
+            1,
+            0,
+            OrderSide::Sell,
+            OrderType::LIMIT,
+        ),
+        NewOrder::new(
+            23600,
+            100,
+            nano_now(),
+            2,
+            0,
+            0,
+            OrderSide::Buy,
+            OrderType::LIMIT,
+        ),
+        NewOrder::new(
+            23600,
+            50,
+            nano_now(),
+            3,
+            0,
+            0,
+            OrderSide::Sell,
+            OrderType::LIMIT,
+        ),
+        NewOrder::new(
+            23600,
+            100,
+            nano_now(),
+            4,
+            0,
+            0,
+            OrderSide::Buy,
+            OrderType::LIMIT,
+        ),
+        NewOrder::new(
+            50000,
+            200,
+            nano_now(),
+            5,
+            1,
+            0,
+            OrderSide::Sell,
+            OrderType::LIMIT,
+        ),
+        NewOrder::new(
+            50100,
+            200,
+            nano_now(),
+            6,
+            1,
+            0,
+            OrderSide::Buy,
+            OrderType::LIMIT,
+        ),
+        NewOrder::new(
+            50000,
+            300,
+            nano_now(),
+            7,
+            1,
+            0,
+            OrderSide::Sell,
+            OrderType::LIMIT,
+        ),
+        NewOrder::new(
+            50000,
+            100,
+            nano_now(),
+            8,
+            1,
+            0,
+            OrderSide::Buy,
+            OrderType::LIMIT,
+        ),
     ]
 }
 
