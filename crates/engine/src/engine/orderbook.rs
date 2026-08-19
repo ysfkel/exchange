@@ -1,12 +1,15 @@
 use common::{
     mem_pool::{MemPool, POOL_IDX_NULL},
     types::{
-        ClientId, ME_MAX_NUM_CLIENTS, ME_MAX_ORDER_IDS, ME_MAX_PRICE_LEVELS, OrderId, OrderSide,
-        PoolIdx, Price, Priority, Qty, TickerId,
+        ClientId, ClientResponseType, ME_MAX_NUM_CLIENTS, ME_MAX_ORDER_IDS, ME_MAX_PRICE_LEVELS,
+        MEClientResponse, MEMarketUpdate, MarketUpdateType, ORDER_ID_INVALID, OrderId, OrderSide,
+        PRICE_INVALID, PoolIdx, Price, Priority, Qty, TickerId,
     },
 };
+
 use tracing::info;
 
+use crate::engine::event::EventBuf;
 use crate::engine::{
     order::{self, Order},
     order_at_price::{OrdersAtPrice, PriceOrderAtPrice},
@@ -77,15 +80,28 @@ impl OrderBook {
         side: OrderSide,
         price: Price,
         quantity: Qty,
+        out: &mut EventBuf,
     ) {
         // The engine assigns its own internal ID — independent of client_order_id. The client may reuse their own IDs across reconnects; the engine's ID is unique for the lifetime of the book.
         let new_market_order_id = self.generate_new_market_order_id();
 
         info!("new_market_order_id {}", new_market_order_id);
 
-        // todo!
-        // ACCEPTED (send accept message to the client-participant who sent the order) goes out immediately — minimizing time-to-ack matters for
-        // latency-sensitive participants, even before matching runs.
+        // ACCEPTED goes out before matching runs. Time-to-ack is what
+        // latency-sensitive participants measure, so it must not wait on the
+        // match loop. exec_qty = 0, leaves_qty = full quantity: nothing has
+        // traded yet at the moment of acknowledgement.
+        out.client(MEClientResponse::new(
+            ClientResponseType::Accepted,
+            client_id,
+            ticker_id,
+            client_order_id,
+            new_market_order_id,
+            side,
+            price,
+            0,
+            quantity,
+        ));
 
         let leaves_qty = self.check_for_match(
             client_id,
@@ -95,6 +111,7 @@ impl OrderBook {
             price,
             quantity,
             new_market_order_id,
+            out,
         );
 
         // if it is a partial fill
@@ -118,10 +135,16 @@ impl OrderBook {
             }
             self.add_order(empty_order_pool_index);
 
-            // todo! send send_market_update -> see the original converted rust code
-            // TODO!! self.send_market_update.
-            //
-            //
+            // The remainder is now resting and visible. Public ADD.
+            out.market(MEMarketUpdate::book(
+                MarketUpdateType::Add,
+                new_market_order_id,
+                ticker_id,
+                side,
+                price,
+                leaves_qty,
+                priotity,
+            ));
         }
     }
 
@@ -129,7 +152,13 @@ impl OrderBook {
     // Public API used by the MatchingEngine: add() and cancel().
     // ------------------------------------------------------------------
 
-    pub fn cancel(&mut self, client_id: ClientId, order_id: OrderId, ticker_id: TickerId) {
+    pub fn cancel(
+        &mut self,
+        client_id: ClientId,
+        order_id: OrderId,
+        ticker_id: TickerId,
+        out: &mut EventBuf,
+    ) {
         let valid_ids = (client_id as usize) < self.cid_oid_to_order.len()
             && (order_id as usize) < ME_MAX_ORDER_IDS;
 
@@ -141,12 +170,51 @@ impl OrderBook {
         };
 
         if order_index == POOL_IDX_NULL {
-            // TODO!! send_client_response
+            // Unknown or already-terminal order. Private rejection only —
+            // nothing changed in the book, so no market update.
+            out.client(MEClientResponse::new(
+                ClientResponseType::CancelRejected,
+                client_id,
+                ticker_id,
+                order_id,
+                ORDER_ID_INVALID,
+                OrderSide::Unset,
+                PRICE_INVALID,
+                0,
+                0,
+            ));
             return;
         }
 
-        // TODO! send_client_response
-        // TODO! send_market_update
+        // Read the order's fields BEFORE remove_order deallocates the slot.
+        let (market_order_id, side, price, priority) = {
+            let o = self.order_pool.get(order_index);
+            (o.market_order_id, o.side, o.price, o.priority)
+        };
+
+        out.client(MEClientResponse::new(
+            ClientResponseType::Canceled,
+            client_id,
+            ticker_id,
+            order_id,
+            market_order_id,
+            side,
+            price,
+            0,
+            0,
+        ));
+
+        // Public book mutation. Without this, subscribers keep showing the
+        // order as resting forever.
+        out.market(MEMarketUpdate::book(
+            MarketUpdateType::Cancel,
+            market_order_id,
+            ticker_id,
+            side,
+            price,
+            0,
+            priority,
+        ));
 
         self.remove_order(order_index);
     }
@@ -294,11 +362,11 @@ impl OrderBook {
         price: Price,
         quantity: Qty,
         new_market_order_id: OrderId,
+        out: &mut EventBuf,
     ) -> Qty {
         let mut leaves_qty = quantity;
         match side {
-            OrderSide::Buy => {
-                info!("check_for_match - buy");
+            OrderSide::Buy | OrderSide::Sell => {
                 leaves_qty = self.match_against_side(
                     client_id,
                     client_order_id,
@@ -307,20 +375,10 @@ impl OrderBook {
                     price,
                     quantity,
                     new_market_order_id,
-                );
+                    out,
+                )
             }
-            OrderSide::Sell => {
-                info!("check_for_match - sell");
-                leaves_qty = self.match_against_side(
-                    client_id,
-                    client_order_id,
-                    ticker_id,
-                    side,
-                    price,
-                    quantity,
-                    new_market_order_id,
-                );
-            }
+
             OrderSide::Unset => {}
         }
 
@@ -337,6 +395,7 @@ impl OrderBook {
         price: Price,
         quantity: Qty,
         new_market_order_id: OrderId,
+        out: &mut EventBuf,
     ) -> Qty {
         let mut leaves_qty = quantity;
 
@@ -379,6 +438,7 @@ impl OrderBook {
                 new_market_order_id,
                 first,
                 leaves_qty,
+                out,
             );
         }
 
@@ -400,6 +460,7 @@ impl OrderBook {
         new_market_order_id: OrderId,
         itr: PoolIdx,
         mut leaves_qty: Qty,
+        out: &mut EventBuf,
     ) -> Qty {
         // get resting order
         let mut passive_qty = self.order_pool.get(itr).quantity;
@@ -409,20 +470,87 @@ impl OrderBook {
         let remaining = passive_qty - fill_qty;
         self.order_pool.get_mut(itr).quantity = remaining;
 
-        // 1. todo! Send Fill report for the aggressive order - see converted rust code
+        // Snapshot the passive order's identity BEFORE any mutation. Order
+        // derives Copy, so reading through a local binding after mutating the
+        // pool would give stale values — and remove_order() below frees the
+        // slot entirely.
+        let (p_client_id, p_client_order_id, p_market_order_id, p_side, p_price, p_priority) = {
+            let o = self.order_pool.get(itr);
+            (
+                o.client_id,
+                o.client_order_id,
+                o.market_order_id,
+                o.side,
+                o.price,
+                o.priority,
+            )
+        };
 
-        // 2. todo! send Fill repost for  the passive order it traded against.
+        // 1. Private fill to the aggressor. leaves_qty is what's left of the
+        //    incoming order after this execution.
+        out.client(MEClientResponse::new(
+            ClientResponseType::Filled,
+            client_id,
+            ticker_id,
+            client_order_id,
+            new_market_order_id,
+            side,
+            p_price, // execution price is the RESTING order's price
+            fill_qty,
+            leaves_qty,
+        ));
 
-        // 3. Anonymous TRADE message for the public feed.
+        // 2. Private fill to the passive counterparty. Its leaves_qty is what
+        //    remains of its resting order.
+        out.client(MEClientResponse::new(
+            ClientResponseType::Filled,
+            p_client_id,
+            ticker_id,
+            p_client_order_id,
+            p_market_order_id,
+            p_side,
+            p_price,
+            fill_qty,
+            remaining,
+        ));
 
+        // 3. Public trade message. Anonymous: no order id, no priority. `side` is
+        //    the AGGRESSOR's side — that's what tells the tape who initiated.
+        out.market(MEMarketUpdate::trade(ticker_id, side, p_price, fill_qty));
+
+        // 4. Public book mutation for the passive order.
+        // The order is fully consumed by trades -> Order is no longer resting in the book
+        // send_market_update -> see original rust converted code
+        //
+        //    Redundant with the TRADE above by design: a subscriber who ignores
+        //    trade messages entirely can still maintain a correct book, because
+        //    CANCEL/MODIFY is the sole book-mutating channel.
+        //
+        //    MUST be emitted before remove_order() frees the slot.
         if remaining == 0 {
-            // The order is fully consumed by trades -> Order is no longer resting in the book
-            // todo! send_market_update -> see original rust converted code
+            out.market(MEMarketUpdate::book(
+                MarketUpdateType::Cancel,
+                p_market_order_id,
+                ticker_id,
+                p_side,
+                p_price,
+                0,
+                p_priority,
+            ));
 
             // remove the consumed passive order from the book
             self.remove_order(itr)
         } else {
             //  todo! send_market_update -> see original rust converted code
+            out.market(MEMarketUpdate::book(
+                MarketUpdateType::Modify,
+                p_market_order_id,
+                ticker_id,
+                p_side,
+                p_price,
+                remaining,
+                p_priority,
+            ));
         }
 
         leaves_qty
@@ -511,6 +639,25 @@ impl OrderBook {
         self.price_to_level_idx[Self::price_to_index(price)]
     }
 
+    /// KNOWN BUG: `price % 256` is not injective — prices 256 apart get the same slot.
+    ///
+    ///   23600 % 256 = 48
+    ///   23856 % 256 = 48    ← same slot, different price
+    ///
+    /// `price_to_level_idx` is the only price → level mapping, so the second
+    /// order doesn't get its own level. `add_order` sees the slot is taken and
+    /// appends it to the FIFO of the *first* level instead — an order priced
+    /// 23856 now sits inside a level labelled 23600.
+    ///
+    /// A buy at 23600 then matches both, filling the 23856 offer at 23600.
+    /// That's a trade-through: a fill 256 ticks worse than the seller's limit,
+    /// reported as a normal execution.
+    ///
+    /// Safe only while all live prices stay within one 256-tick window. Not
+    /// enforced anywhere — keep tests inside one.
+    ///
+    /// Fix: `index = price - price_base`, array sized to the daily price band.
+    /// Subtraction can't map two prices to one slot.
     fn price_to_index(price: Price) -> usize {
         price.rem_euclid(ME_MAX_PRICE_LEVELS as Price) as usize
     }
@@ -538,6 +685,7 @@ mod tests {
     #[test]
     fn resting_sell_fully_filled_by_matching_buy() {
         let mut book = OrderBook::new(0);
+        let mut out = EventBuf::new();
 
         // New: prove the reverse index not  populated before matching,
         assert_eq!(book.cid_oid_to_order[1][1], POOL_IDX_NULL);
@@ -548,6 +696,7 @@ mod tests {
             OrderSide::Sell,
             23600,
             100,
+            &mut out
         );
 
         // New: prove the reverse index was actually populated before matching,
@@ -561,6 +710,7 @@ mod tests {
             OrderSide::Buy,
             23600,
             100,
+            &mut out
         );
         // 1. Both sides of the book are empty — no resting levels left.
         assert_eq!(book.best_bid_price_level, POOL_IDX_NULL);
@@ -588,12 +738,15 @@ mod tests {
     #[test]
     fn fifo_ordering_within_one_price_level() {
         let mut book = OrderBook::new(0);
+            let mut out = EventBuf::new();
 
-        book.add(1, 2, 0, OrderSide::Sell, 100, 50); // A: first in line 
-        book.add(2, 2, 0, OrderSide::Sell, 100, 50); // B: second in line
+        book.add(1, 2, 0, OrderSide::Sell, 100, 50,
+        
+        &mut out); // A: first in line 
+        book.add(2, 2, 0, OrderSide::Sell, 100, 50, &mut out); // B: second in line
 
         // Aggressor only large enough to fully consume A, partially fill B.
-        book.add(3, 3, 0, OrderSide::Buy, 100, 60);
+        book.add(3, 3, 0, OrderSide::Buy, 100, 60, &mut out);
 
         // Level still exists — B is still resting.
         let level = book.get_price_level_index(100);
@@ -615,11 +768,12 @@ mod tests {
     #[test]
     fn multi_level_asks_sorted_ascending() {
         let mut book = OrderBook::new(0);
+              let mut out = EventBuf::new();
         // Insert out of order: 105, then 100 (should become new best), then 110.
 
-        book.add(1, 1, 0, OrderSide::Sell, 105, 10);
-        book.add(2, 2, 0, OrderSide::Sell, 100, 10);
-        book.add(3, 3, 0, OrderSide::Sell, 110, 10);
+        book.add(1, 1, 0, OrderSide::Sell, 105, 10, &mut out);
+        book.add(2, 2, 0, OrderSide::Sell, 100, 10, &mut out);
+        book.add(3, 3, 0, OrderSide::Sell, 110, 10,  &mut out);
 
         let best = book.best_ask_price_level;
         assert_eq!(book.orders_at_price_pool.get(best).price, 100);
@@ -641,9 +795,10 @@ mod tests {
     #[test]
     fn aggressor_larger_than_passive_rests_remainder() {
         let mut book = OrderBook::new(0);
+                  let mut out = EventBuf::new();
 
-        book.add(1, 1, 0, OrderSide::Sell, 100, 40);
-        book.add(2, 2, 0, OrderSide::Buy, 100, 100);
+        book.add(1, 1, 0, OrderSide::Sell, 100, 40, &mut out);
+        book.add(2, 2, 0, OrderSide::Buy, 100, 100,  &mut out);
 
         // Ask side fully consumed and gone.
         assert_eq!(book.best_ask_price_level, POOL_IDX_NULL);
@@ -652,8 +807,8 @@ mod tests {
         let bid_level = book.best_bid_price_level;
         assert_ne!(bid_level, POOL_IDX_NULL);
         let head = book.orders_at_price_pool.get(bid_level).head_order;
-        assert_eq!(book.order_pool.get(head).quantity,60);
-        assert_eq!(book.order_pool.get(head).client_id,2);
+        assert_eq!(book.order_pool.get(head).quantity, 60);
+        assert_eq!(book.order_pool.get(head).client_id, 2);
     }
 
     /// cancel() end-to-end, now that add_order actually populates
@@ -662,11 +817,12 @@ mod tests {
     #[test]
     fn cancel_removes_resting_order() {
         let mut book = OrderBook::new(0);
+         let mut out = EventBuf::new();
 
-        book.add(1, 1, 0, OrderSide::Sell, 100, 40);
+        book.add(1, 1, 0, OrderSide::Sell, 100, 40, &mut out);
         assert_ne!(book.cid_oid_to_order[1][1], POOL_IDX_NULL);
 
-        book.cancel(1, 1, 0);
+        book.cancel(1, 1, 0,  &mut out);
 
         assert_eq!(book.best_ask_price_level, POOL_IDX_NULL);
         assert_eq!(book.cid_oid_to_order[1][1], POOL_IDX_NULL);
@@ -676,8 +832,7 @@ mod tests {
 
     // ── These currently expose live, unfixed bugs — expect them to fail ──
 
-
-/// Regression test for the stale-PoolIdx bug in match_against_side: the
+    /// Regression test for the stale-PoolIdx bug in match_against_side: the
     /// aggressor crosses two price levels (100, then 101), fully draining
     /// and deallocating the first before continuing into the second. Before
     /// the fix, `best_price_level_for_side` was a loop parameter that never
@@ -688,11 +843,12 @@ mod tests {
     #[test]
     fn multi_level_partial_fill_crosses_price_levels() {
         let mut book = OrderBook::new(0);
+        let mut out = EventBuf::new();
 
-        book.add(1, 1, 0, OrderSide::Sell, 100, 40);
-        book.add(2, 2, 0, OrderSide::Sell, 101, 60);
+        book.add(1, 1, 0, OrderSide::Sell, 100, 40, &mut out);
+        book.add(2, 2, 0, OrderSide::Sell, 101, 60,  &mut out);
 
-        book.add(3, 3, 0, OrderSide::Buy, 101, 100);
+        book.add(3, 3, 0, OrderSide::Buy, 101, 100,  &mut out);
 
         assert_eq!(book.best_ask_price_level, POOL_IDX_NULL);
         assert_eq!(book.best_bid_price_level, POOL_IDX_NULL);
@@ -708,6 +864,7 @@ mod tests {
     #[test]
     fn cancel_unknown_order_should_not_panic() {
         let mut book = OrderBook::new(0);
-        book.cancel(1, 1, 0); // nothing was ever added — order_index is NULL
+              let mut out = EventBuf::new();
+        book.cancel(1, 1, 0, &mut out); // nothing was ever added — order_index is NULL
     }
 }

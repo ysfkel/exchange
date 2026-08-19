@@ -139,7 +139,7 @@ impl NewOrderService {
             order.client_order_id,
             market_order_id,
             order.client_id,
-             order.ticker_id,
+            order.ticker_id,
             order.side,
             order.order_type,
         );

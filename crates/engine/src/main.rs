@@ -6,6 +6,7 @@ mod types;
 
 use common::queue::RingBufferQueue;
 use common::traits::ThreadHandler;
+use common::types::{ME_MAX_CLIENT_UPDATES, ME_MAX_MARKET_UPDATES, MEClientResponse, MEMarketUpdate};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -42,10 +43,26 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
         consumer: order_consumer,
     }: RingBufferQueue<EngineRequest> = RingBufferQueue::new(4096);
 
+       // Outbound: engine → order server (private, per-participant)
+    let RingBufferQueue {
+        producer: client_response_producer,
+        consumer: client_response_consumer,
+    }: RingBufferQueue<MEClientResponse> = RingBufferQueue::new(ME_MAX_CLIENT_UPDATES);
+
+    // Outbound: engine → market data publisher (public, broadcast)
+    let RingBufferQueue {
+        producer: market_update_producer,
+        consumer: market_update_consumer,
+    }: RingBufferQueue<MEMarketUpdate> = RingBufferQueue::new(ME_MAX_MARKET_UPDATES);
+
+
     // Start consumer first, then producer — so nothing is ever pushed
     // into a ring nobody is draining.
     let listener = Listener::new(order_producer).start();
-    let engine = MatchingEngine::new(order_consumer).start();
+    let engine = MatchingEngine::new(order_consumer,
+      client_response_producer,
+        market_update_producer,
+    ).start();
 
     // Park until Ctrl-C.
     while !shutdown.load(Ordering::Relaxed) {
